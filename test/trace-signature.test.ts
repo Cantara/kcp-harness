@@ -79,4 +79,12 @@ describe("signTraceEvent / verifyTraceEvent", () => {
   it("fails closed on an unsigned trace", async () => {
     expect(await verifyTraceEvent(baseEvent())).toBe(false);
   });
+
+  it("throws (never silently verified/unverified) for a recognized-but-unimplemented algorithm (ML-DSA-65-Ed25519)", async () => {
+    const withSig = {
+      ...baseEvent(),
+      signature: { algorithm: "ML-DSA-65-Ed25519", value: "x", publicKey: "y" },
+    } as TraceEvent;
+    await expect(verifyTraceEvent(withSig)).rejects.toThrow(/not yet implemented/i);
+  });
 });
