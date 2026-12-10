@@ -16,6 +16,40 @@
 import { webcrypto, createPrivateKey, createPublicKey } from "node:crypto";
 import { readFileSync } from "node:fs";
 
+/**
+ * Signature algorithm identifiers this module's envelopes may carry.
+ *
+ *   - `"ed25519"` — the original scheme; fully signed and verified here.
+ *   - `"ML-DSA-65-Ed25519"` — the RFC 10073 composite hybrid kcp-agent's own
+ *     signing path added for post-quantum rollout (knowledge-context-protocol
+ *     Track A/B, kcp-agent Port 3, design-v1.md §1.6). It is optional-for-
+ *     verifiers: a verifier that doesn't support it may reject cleanly, but
+ *     must not silently mishandle or crash on it. This module recognizes the
+ *     value (see the TODO at {@link verifyEvidence}) but does not yet
+ *     cryptographically verify it — see that TODO before trusting a result
+ *     for this algorithm.
+ */
+export type SignatureAlgorithm = "ed25519" | "ML-DSA-65-Ed25519";
+
+/**
+ * Thrown by the verify functions below when a signature names
+ * `"ML-DSA-65-Ed25519"`: this module has no composite ML-DSA-65 + Ed25519
+ * verification yet (see the TODO at {@link verifyEvidence}). Thrown rather
+ * than returning `false`, so a caller can't mistake "we don't know how to
+ * check this" for "checked, and it's invalid" — the one failure mode this
+ * module must never produce is a silent false-positive verification.
+ */
+export class UnimplementedSignatureAlgorithmError extends Error {
+  constructor(public readonly algorithm: string) {
+    super(
+      `signature algorithm "${algorithm}" is recognized but not yet implemented in ` +
+        "kcp-harness's resolution-signature.ts — refusing to report a verification " +
+        "result (true or false) that was never actually checked",
+    );
+    this.name = "UnimplementedSignatureAlgorithmError";
+  }
+}
+
 /** The fields a resolution signature commits to. */
 export interface ResolutionSignaturePayload {
   /** Ticket id. */
@@ -34,10 +68,10 @@ export interface ResolutionSignaturePayload {
   timestamp: string;
 }
 
-/** Detached ed25519 signature over a resolution's canonical payload. */
+/** Detached signature over a resolution's canonical payload. */
 export interface ResolutionSignature {
-  /** Signature scheme — always ed25519. */
-  algorithm: "ed25519";
+  /** Signature scheme — see {@link SignatureAlgorithm}. */
+  algorithm: SignatureAlgorithm;
   /** base64 detached signature bytes over the canonical payload. */
   value: string;
   /** Reviewer public key (PEM SPKI, base64/hex DER, or raw 32-byte). */
@@ -151,7 +185,11 @@ export async function verifyResolutionSignature(
   signature: ResolutionSignature | undefined,
   trustedKeys?: string[],
 ): Promise<boolean> {
-  if (!signature || signature.algorithm !== "ed25519") return false;
+  if (!signature) return false;
+  if (signature.algorithm === "ML-DSA-65-Ed25519") {
+    throw new UnimplementedSignatureAlgorithmError(signature.algorithm);
+  }
+  if (signature.algorithm !== "ed25519") return false;
   const sigBytes = decodeBytes(signature.value);
   if (!sigBytes || sigBytes.length !== 64) return false;
   const message = new TextEncoder().encode(canonicalResolutionPayload(payload));
@@ -188,10 +226,10 @@ function loadKeyMaterialSafe(entry: string): string | undefined {
 // reuse this one key mechanism instead of minting a new one. The caller owns
 // canonicalization (canonical.ts) and decides what the signature commits to.
 
-/** A detached ed25519 signature over an arbitrary canonical evidence string. */
+/** A detached signature over an arbitrary canonical evidence string. */
 export interface EvidenceSignature {
-  /** Signature scheme — always ed25519. */
-  algorithm: "ed25519";
+  /** Signature scheme — see {@link SignatureAlgorithm}. */
+  algorithm: SignatureAlgorithm;
   /** base64 detached signature bytes over the canonical evidence. */
   value: string;
   /** Signer public key (PEM SPKI, base64/hex DER, or raw 32-byte). */
@@ -225,13 +263,29 @@ export async function signEvidence(
  * throwing. When `trustedKeys` is non-empty the signature must verify against
  * one of the pinned keys (binds it to an identity); otherwise the envelope's
  * embedded public key is used (integrity, self-attesting for identity).
+ *
+ * TODO(ML-DSA-65-Ed25519): this module recognizes the algorithm identifier
+ * (it no longer rejects an envelope outright just for naming it) but does not
+ * implement the RFC 10073 composite ML-DSA-65 + Ed25519 verification itself.
+ * kcp-agent's own implementation (`signature-registry.ts`'s
+ * `verifyRfc10073MldsaEd25519` / `verifyCandidate`) is not reachable from
+ * here: kcp-agent@0.29.0's package.json `exports` map only publishes `.` and
+ * `./cli`, so that module cannot be imported as a dependency today. Until
+ * either kcp-agent exports it or this module implements the composite check
+ * directly, a signature naming this algorithm throws
+ * {@link UnimplementedSignatureAlgorithmError} rather than silently returning
+ * `true` or `false` for a check that never actually ran.
  */
 export async function verifyEvidence(
   canonical: string,
   signature: EvidenceSignature | undefined,
   trustedKeys?: string[],
 ): Promise<boolean> {
-  if (!signature || signature.algorithm !== "ed25519") return false;
+  if (!signature) return false;
+  if (signature.algorithm === "ML-DSA-65-Ed25519") {
+    throw new UnimplementedSignatureAlgorithmError(signature.algorithm);
+  }
+  if (signature.algorithm !== "ed25519") return false;
   const sigBytes = decodeBytes(signature.value);
   if (!sigBytes || sigBytes.length !== 64) return false;
   const message = new TextEncoder().encode(canonical);

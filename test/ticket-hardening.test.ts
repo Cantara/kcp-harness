@@ -166,6 +166,30 @@ describe("signatures on the read path", () => {
     expect(s.ignored?.[0].reason).toBe("bad_signature");
   });
 
+  it("a record signed with an algorithm this harness recognizes but can't verify yet (ML-DSA-65-Ed25519) is ignored as bad_signature, not a crash", async () => {
+    const { priv, pub } = keypair();
+    const p = new FileApprovalProvider(tmp(), { requireSigned: true, trustedKeys: [pub] });
+    const req = request();
+    await p.submit(req);
+    const forged: ApprovalResolution = {
+      ...resolution(req.id),
+      signature: { algorithm: "ML-DSA-65-Ed25519", value: "x", publicKey: "y" },
+    };
+    appendFileSync(p.getPath(), line(forged));
+    // The read path folds every stored record; an algorithm it can't verify
+    // must not throw past this point — it's judged the same as a signature
+    // that doesn't verify (fail-closed), not an unhandled crash.
+    const [s] = await p.list();
+    expect(s.state).toBe("pending_review");
+    expect(s.ignored?.[0].reason).toBe("bad_signature");
+
+    // A later, properly (ed25519) signed record still resolves normally —
+    // the forged line never shuts out a legitimate reviewer.
+    await p.resolve(await signed(req, priv));
+    const [s2] = await p.list();
+    expect(s2.state).toBe("approved");
+  });
+
   it("an unsigned forged record does not shut out the real, later resolution", async () => {
     const { priv, pub } = keypair();
     const p = new FileApprovalProvider(tmp(), { requireSigned: true, trustedKeys: [pub] });

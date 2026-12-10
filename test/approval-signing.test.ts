@@ -22,6 +22,7 @@ import {
   signPayload,
   importPrivateKey,
   verifyResolutionSignature,
+  UnimplementedSignatureAlgorithmError,
   type ResolutionSignature,
 } from "../src/resolution-signature.js";
 import { parseConfig } from "../src/config.js";
@@ -118,6 +119,53 @@ describe("canonical resolution payload", () => {
     const value = await signPayload(key, canonicalResolutionPayload(payload));
     const sig: ResolutionSignature = { algorithm: "ed25519", value, publicKey: publicPem };
     expect(await verifyResolutionSignature(payload, sig)).toBe(true);
+  });
+});
+
+// -- ML-DSA-65-Ed25519 (post-quantum composite; recognized, not yet verified) -
+//
+// kcp-agent's own signing path added `ML-DSA-65-Ed25519` (RFC 10073 composite
+// hybrid) for post-quantum rollout. This harness's resolution-signature.ts is
+// a separate, independent signing/verification path that does not delegate to
+// kcp-agent's verify.ts, so it had to learn the new identifier on its own. It
+// is optional-for-verifiers: a verifier that doesn't support it may reject
+// cleanly, but must never silently mishandle or crash on it, and must never
+// report an unverified signature as valid.
+
+describe("ML-DSA-65-Ed25519 — algorithm recognized, verification not yet implemented", () => {
+  const payload = {
+    id: "t1", target: "x", tool: "Write", state: "approved" as const,
+    reviewer: "Kari N.", policyRef: "POL-7.2", timestamp: "2026-07-22T10:00:00.000Z",
+  };
+
+  it("verifyResolutionSignature throws a loud, named error instead of silently returning true or false", async () => {
+    const sig: ResolutionSignature = {
+      algorithm: "ML-DSA-65-Ed25519",
+      value: "not-a-real-signature",
+      publicKey: "not-a-real-key",
+    };
+    await expect(verifyResolutionSignature(payload, sig)).rejects.toThrow(UnimplementedSignatureAlgorithmError);
+    await expect(verifyResolutionSignature(payload, sig)).rejects.toThrow(/ML-DSA-65-Ed25519/);
+  });
+
+  it("an algorithm this module has never heard of still fails closed to false, not thrown (unchanged, regression)", async () => {
+    const sig = { algorithm: "rsa-4096", value: "x", publicKey: "y" } as unknown as ResolutionSignature;
+    expect(await verifyResolutionSignature(payload, sig)).toBe(false);
+  });
+
+  it("resolve() under require_signed_resolutions fails closed on an ML-DSA-65-Ed25519 resolution it cannot verify", async () => {
+    const provider = new InMemoryApprovalProvider({ requireSigned: true });
+    const req = makeRequest();
+    await provider.submit(req);
+    const res: ApprovalResolution = {
+      id: req.id, state: "approved", reviewer: "Kari N.",
+      reviewedAt: new Date().toISOString(), policyRef: "POL-7.2",
+      signature: { algorithm: "ML-DSA-65-Ed25519", value: "x", publicKey: "y" },
+    };
+    // Not accepted as valid, and not a plain "invalid signature" either — the
+    // thrown error says plainly that this was never actually checked.
+    await expect(provider.resolve(res)).rejects.toThrow(/not yet implemented/i);
+    expect((await provider.check(req.id))?.state).toBe("pending_review");
   });
 });
 

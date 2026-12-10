@@ -746,7 +746,19 @@ async function checkStoredResolution(
 
   if (ctx.policy?.requireSigned) {
     if (!res.signature) return "unsigned";
-    const ok = await verifyResolutionSignature(signaturePayload(request, res), res.signature, ctx.policy.trustedKeys);
+    // checkStoredResolution is a non-throwing fold (every other branch above
+    // returns a reason, never throws), unlike enforceSignature's resolve()-time
+    // check. verifyResolutionSignature now THROWS for an algorithm it recognizes
+    // but can't yet verify (UnimplementedSignatureAlgorithmError — see
+    // resolution-signature.ts); on the read path that is judged the same as a
+    // signature that doesn't verify, not a crash: the record is ignored,
+    // fail-closed, and folding continues to any later, valid resolution.
+    let ok: boolean;
+    try {
+      ok = await verifyResolutionSignature(signaturePayload(request, res), res.signature, ctx.policy.trustedKeys);
+    } catch {
+      ok = false;
+    }
     if (!ok) return "bad_signature";
   }
   return undefined;
